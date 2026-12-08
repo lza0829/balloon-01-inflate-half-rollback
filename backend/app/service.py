@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 from app.db import connect, rows
-from app.seed import 预置目录, 初始化库
+from app.seed import 预置目录
+from app.modules.胀令半截回滚._ledger import 半胀错, 守卫可回写, 安全五处
 
 
 def _next(con, prefix: str, table: str) -> str:
@@ -22,6 +23,7 @@ def 总览() -> dict:
         "可分": rows(con, "SELECT * FROM 可分账 ORDER BY 账号"),
         "空桩": [r["名"] for r in rows(con, "SELECT 名 FROM 空桩名录 ORDER BY 名")],
         "囊衡核": 囊衡核(con),
+        "半胀": 安全五处(),
     }
     con.close()
     return out
@@ -76,6 +78,9 @@ def 囊衡核(con=None) -> dict:
 def 囊面卸净() -> dict:
     con = connect()
     for t in ("可分账", "归还笺廊", "胀缩鼓", "水位钉板", "客机囊签", "宿页仓"):
+        con.execute(f"DELETE FROM {t}")
+    # 半胀袋台账随囊面一起卸净（错码簿保留名录计数也无妨，这里一并清）
+    for t in ("半胀笔痕", "缺口补记", "半胀证", "半胀令底", "半胀景种"):
         con.execute(f"DELETE FROM {t}")
     gen = int(con.execute("SELECT 值 FROM 元 WHERE 键='囊面世代'").fetchone()["值"]) + 1
     con.execute("UPDATE 元 SET 值=? WHERE 键='囊面世代'", (str(gen),))
@@ -185,13 +190,13 @@ def 下发胀令(签号: str | None = None) -> dict:
     con.execute("UPDATE 客机囊签 SET 态='胀中', 现囊页=? WHERE 签号=?", (现 + 需, 签号))
     笺号 = _next(con, "笺", "归还笺廊")
     con.execute(
-        "INSERT INTO 归还笺廊(笺号,令号,页数,态) VALUES (?,?,?,?)",
-        (笺号, 令号, 需, "入"),
+        "INSERT INTO 归还笺廊(笺号,令号,签号,页数,态,来源) VALUES (?,?,?,?,?,?)",
+        (笺号, 令号, 签号, 需, "入", "胀"),
     )
     账号 = _next(con, "账", "可分账")
     con.execute(
-        "INSERT INTO 可分账(账号,签号,可分页,已回写,态) VALUES (?,?,?,?,?)",
-        (账号, 签号, 需, 0, "待"),
+        "INSERT INTO 可分账(账号,签号,令号,可分页,已回写,态) VALUES (?,?,?,?,?,?)",
+        (账号, 签号, 令号, 需, 0, "待"),
     )
     con.commit()
     con.close()
@@ -215,6 +220,13 @@ def 宿侧可分回写(签号: str | None = None) -> dict:
             return {"ok": False, "err": "该签无可分待回写"}
         账号 = 账[0]["账号"]
         可分页 = int(账[0]["可分页"])
+    # 半胀闸：砍半未回滚 / 证空令成 / 无证强写，一律红在这道闸前
+    try:
+        守卫可回写(con, 签号=签号, 账号=账号, 令号=账[0].get("令号"))
+    except 半胀错 as e:
+        con.close()
+        return {"ok": False, "红": True, "code": e.code, "错码": e.code,
+                "err": e.msg, "msg": e.msg}
     仓 = rows(con, "SELECT * FROM 宿页仓 WHERE 态='开' ORDER BY 仓号 LIMIT 1")
     if not 仓:
         con.close()

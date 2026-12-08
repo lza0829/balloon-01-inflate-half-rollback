@@ -5,6 +5,9 @@ from pathlib import Path
 
 from app.db import connect, data_dir
 
+# 半胀袋台账 DDL（与 app/modules/胀令半截回滚/_ledger.py 同源）
+from app.modules.胀令半截回滚._ledger import 半胀DDL as 半胀袋DDL
+from app.modules.胀令半截回滚._ledger import 错码名录 as 半胀错码名录
 
 DDL = """
 CREATE TABLE IF NOT EXISTS 元(键 TEXT PRIMARY KEY, 值 TEXT NOT NULL);
@@ -21,10 +24,12 @@ CREATE TABLE IF NOT EXISTS 胀缩鼓(
   令号 TEXT PRIMARY KEY, 签号 TEXT, 方向 TEXT, 页数 INTEGER, 态 TEXT
 );
 CREATE TABLE IF NOT EXISTS 归还笺廊(
-  笺号 TEXT PRIMARY KEY, 令号 TEXT, 页数 INTEGER, 态 TEXT
+  笺号 TEXT PRIMARY KEY, 令号 TEXT, 页数 INTEGER, 态 TEXT,
+  签号 TEXT, 来源 TEXT DEFAULT '胀'
 );
 CREATE TABLE IF NOT EXISTS 可分账(
-  账号 TEXT PRIMARY KEY, 签号 TEXT, 可分页 INTEGER, 已回写 INTEGER, 态 TEXT
+  账号 TEXT PRIMARY KEY, 签号 TEXT, 可分页 INTEGER, 已回写 INTEGER, 态 TEXT,
+  令号 TEXT
 );
 CREATE TABLE IF NOT EXISTS 空桩名录(名 TEXT PRIMARY KEY);
 """
@@ -59,10 +64,27 @@ def 预置目录() -> Path:
     return Path(os.environ.get("预置目录", str(Path(__file__).resolve().parents[2] / "fixtures")))
 
 
+def _补列(con, table: str, col: str, decl: str) -> None:
+    cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
 def 初始化库() -> None:
     data_dir().mkdir(parents=True, exist_ok=True)
     con = connect()
     con.executescript(DDL)
+    # 老库平滑补列（新库 DDL 已含，双保险）
+    _补列(con, "归还笺廊", "签号", "TEXT")
+    _补列(con, "归还笺廊", "来源", "TEXT DEFAULT '胀'")
+    _补列(con, "可分账", "令号", "TEXT")
+    # 半胀袋五张台账 + 活证唯一索引
+    con.executescript(半胀袋DDL)
+    for code, name in 半胀错码名录:
+        con.execute(
+            "INSERT OR IGNORE INTO 半胀错码(码,名,计数,记于) VALUES (?,?,0,'')",
+            (code, name),
+        )
     for name in STUBS:
         con.execute("INSERT OR IGNORE INTO 空桩名录(名) VALUES (?)", (name,))
     con.execute("INSERT OR IGNORE INTO 元(键,值) VALUES ('囊面世代','0')")
